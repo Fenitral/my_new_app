@@ -9,6 +9,7 @@
         <RouterLink to="/fo/assets">🖥️ Assets</RouterLink>
         <!-- Dans nav-links, ajoutez : -->
         <RouterLink to="/fo/kanban">📋 Kanban</RouterLink>
+        <RouterLink to="/fo/NewImportPage">📋 NewImportPage</RouterLink>
       </div>
       <div class="nav-right">
         <span class="nav-user">{{ login }}</span>

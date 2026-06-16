@@ -2,7 +2,7 @@
 C'est un "Hook" Vue.js = une fonction qui s'exécute à un moment spécifique du cycle de vie d'un composant.
 
 onMounted(async () => {  // S'exécute UNE SEULE FOIS quand le composant s'affiche
------------------------
+-----------------------------
 Quand utiliser : Données qui changent (inputs, toggles, listes)
 Timeline ? toggles?
 --------------------------------

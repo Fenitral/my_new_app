@@ -382,7 +382,7 @@ onMounted(async () => {
 
 .modal-header h2 {
   color: #1a1a2e;
-  font-size: 20px;
+  font-size: 21px;
   margin: 0;
 }
 

@@ -173,7 +173,7 @@
       </transition>
 
       <!-- Modal : Infos supplémentaires au changement de statut -->
-<transition name="fade">
+      <transition name="fade">
         <div class="modal-overlay" v-if="showStatusModal" @click.self="cancelStatusChange">
           <div class="modal">
             <button class="modal-close" @click="cancelStatusChange">✕</button>
@@ -205,14 +205,44 @@
                 min="0"
               />
             </div>
+
+            <div class="field" style="margin-top: 15px;">
+              <label style="font-weight: bold; display: block; margin-bottom: 8px;">
+                Action de réouverture du Ticket :
+              </label>
+              
+              <div style="display: flex; flex-direction: column; gap: 12px;">
+                <div style="display: flex; align-items: center; gap: 10px;">
+                  <input  
+                    type="number" 
+                    placeholder="nb en pourcentage" 
+                    v-model.number="pourcentageReouverture"
+                    style="padding: 6px; width: 140px;"
+                    min="0"
+                    max="100"
+                  >
+                  <button class="btn-submit" @click.prevent="handleReopenWithPercent">
+                    📈 Réouverture (%age)
+                  </button>
+                </div>
+
+                <div style="border-top: 1px dashed #ccc; margin: 5px 0;"></div>
+
+                <div style="text-align: left;">
+                  <button class="btn-cancel" style="background-color: #d92727; color: white;" @click.prevent="handleCancelCost">
+                    ❌ ANNULATION (Supprimer le coût)
+                  </button>
+                </div>
+              </div>
+            </div>
+
             <div class="error-msg" v-if="statusError">❌ {{ statusError }}</div>
 
             <div class="modal-actions">
               <button class="btn-cancel" @click="cancelStatusChange">Annuler</button>
               <button class="btn-submit" @click="confirmStatusChange">✅ Confirmer</button>
             </div>
-          </div>
-        </div>
+          </div> </div>
       </transition>
 
       <div class="asset-img-wrap">
@@ -227,8 +257,9 @@
           <span>{{ icon }}</span>
         </div>
       </div>
-
     </div>
+
+    <!-- </div> -->
   </FoLayout>
 </template>
 
@@ -240,7 +271,8 @@ import {
   createTicket,
   updateTicketStatus,
   getKanbanConfig,
-  mapGlpiStatusToKanban    
+  mapGlpiStatusToKanban,
+  CostPourcentageReopen
 } from '@/services/sqliteService'
 
 
@@ -259,6 +291,7 @@ const pendingMove     = ref(null)
 const statusComment   = ref('')
 const statusError     = ref(null)
 const statusPrice = ref(0) // 🛠️ Stocke le prix saisi
+const showReopenModal = ref(false)
 
 // ── Langue FRS / MLG ─────────────────────────
 const lang = ref('fr')
@@ -296,63 +329,6 @@ const columns = computed(() => {
     },
   ]
 })
-
-/**
- * 1. Annuler le changement
- */
-// const cancelStatusChange = () => {
-//   showStatusModal.value = false
-//   pendingMove.value = null
-//   statusComment.value = ''
-//   statusPrice.value = 0
-//   statusError.value = ''
-//   // 💡 Optionnel : Rafraîchir le kanban pour remettre le ticket à sa place initiale
-//   rafraichirKanban() 
-// }
-
-
-// const confirmStatusChange = async () => {
-//   statusError.value = ''
-
-//   // Validation : Le commentaire est obligatoire
-//   if (!statusComment.value.trim()) {
-//     statusError.value = "Le commentaire est obligatoire."
-//     return
-//   }
-
-//   const ticketId = pendingMove.value?.ticket.id
-//   const targetStatus = pendingMove.value?.newStatus
-
-//   try {
-//     // Si le statut est fermé, on passe le prix, sinon 0
-//     const finalPrice = targetStatus === 'Closed' ? parseFloat(statusPrice.value) || 0 : 0
-
-//     // 🔥 APPEL DE LA FONCTION DANS SQLITESERVICE
-//     await updateTicketStatus(
-//       ticketId, 
-//       targetStatus, 
-//       statusComment.value, 
-//       finalPrice
-//     )
-
-//     console.log(`✅ Ticket #${ticketId} déplacé vers ${targetStatus}`)
-
-//     // Fermer la modale et réinitialiser les champs
-//     showStatusModal.value = false
-//     statusComment.value = ''
-//     statusPrice.value = 0
-//     pendingMove.value = null
-
-//     // 🔄 RECHARGER LE KANBAN POUR METTRE À JOUR L'AFFICHAGE ET LES COMPTEURS
-//     await rafraichirKanban()
-
-//   } catch (error) {
-//     console.error("Erreur lors du changement de statut :", error)
-//     statusError.value = "Erreur technique lors de la sauvegarde dans SQLite."
-//   }
-// }
-
-// const pendingMove = ref(null)
 
 // Remplacez ticketsByStatus
 function ticketsByStatus(colStatus) {
@@ -482,6 +458,93 @@ const cancelStatusChange = () => {
   loadTickets() // Recharge pour la sécurité visuelle
 }
 
+const pourcentageReouverture = ref(10)
+
+const confirmReouverture = async () => {
+  const ticketId = pendingMove.value?.ticket.id
+  const targetStatus = pendingMove.value?.newStatus // Devrait être 'InProgress'
+
+  if (!ticketId) return
+
+  // Validation simple
+  if (pourcentageReouverture.value < 0 || pourcentageReouverture.value > 100) {
+    alert("Veuillez saisir un pourcentage valide entre 0 et 100")
+    return
+  }
+
+  try {
+    // 🚀 Appel de ta fonction SQLite fraîchement écrite
+    await CostPourcentageReopen(
+      ticketId, 
+      targetStatus, 
+      "Réouverture du ticket depuis le Kanban", 
+      pourcentageReouverture.value
+    )
+
+    // Optionnel : un petit message de succès à la place de ton alerte de test
+    console.log("Ticket rouvert avec succès !")
+
+    // 🔄 Fermer ta modale de réouverture (ajuste le nom de ta variable réactive si besoin)
+    showReopenModal.value = false 
+
+    // 🔄 Recharger instantanément les tickets à l'écran sur le Kanban
+    await loadTickets() 
+
+  } catch (error) {
+    console.error("Erreur lors de la réouverture :", error)
+    alert("Impossible de modifier le ticket en base de données.")
+  }
+}
+
+const handleReopenWithPercent = async () => {
+  const ticketId = pendingMove.value?.ticket.id
+  const targetStatus = pendingMove.value?.newStatus // 'InProgress'
+
+  if (!ticketId) return
+
+  if (pourcentageReouverture.value === '' || pourcentageReouverture.value < 0) {
+    alert("Veuillez saisir un pourcentage valide.")
+    return
+  }
+
+  try {
+    // On appelle notre fonction en passant le pourcentage et l'action 'reouverture'
+    await CostPourcentageReopen(ticketId, targetStatus, "Réouverture avec pourcentage", pourcentageReouverture.value, 'reouverture')
+    
+    // Fermer la modale et recharger le Kanban
+    showReopenModal.value = false 
+    await loadTickets()
+  } catch (error) {
+    console.error(error)
+    alert("Erreur lors de la réouverture.")
+  }
+}
+
+/**
+ * CAS 2 : L'utilisateur clique sur "ANNULATION (Supprimer le coût)"
+ */
+const handleCancelCost = async () => {
+  const ticketId = pendingMove.value?.ticket.id
+  const targetStatus = pendingMove.value?.newStatus // 'InProgress'
+
+  if (!ticketId) return
+
+  const confirmer = confirm(`Êtes-vous sûr de vouloir annuler et supprimer le super-coût pour le ticket #${ticketId} ?`)
+  if (!confirmer) return
+
+  try {
+    // Pour l'annulation, on passe 0 en pourcentage et 'annulation' en type d'action
+    await CostPourcentageReopen(ticketId, targetStatus, "Annulation du coût", 0, 'annulation')
+    
+    // Fermer la modale et recharger le Kanban
+    showReopenModal.value = false 
+    await loadTickets()
+  } catch (error) {
+    console.error(error)
+    alert("Erreur lors de l'annulation.")
+  }
+}
+
 // ── Création ticket ───────────────────────────
 async function submitNewTicket() {
   formError.value = null
@@ -513,41 +576,7 @@ async function loadTickets() {
  * @param {Object} ticket - Le ticket déplacé (doit contenir son id unique)
  * @param {String} newStatus - Le statut de la colonne cible ('New', 'InProgress', 'Closed')
  */
-// const handleTicketDropped = async (ticket, newStatus) => {
-//   let priceSaisi = 0
 
-//   // Si le ticket est glissé vers la colonne Terminé ("Closed")
-//   if (newStatus === 'Closed') {
-//     const response = window.prompt("Veuillez saisir le montant/prix pour la fermeture de ce ticket (Ar) :")
-    
-//     // Si l'utilisateur clique sur "Annuler", on bloque le changement de statut
-//     if (response === null) {
-//       console.log("Changement de statut annulé par l'utilisateur")
-//       // 💡 Astuce : recharge tes listes depuis SQLite ici pour remettre 
-//       // visuellement le ticket dans sa colonne d'origine si l'interface l'avait déplacé
-//       await rafraichirKanban() 
-//       return
-//     }
-    
-//     // Conversion de la chaîne saisie en nombre flottant
-//     priceSaisi = parseFloat(response) || 0
-//   }
-
-//   try {
-//     // Appel à notre fonction SQLite (qui accepte désormais le prix en paramètre)
-//     await updateTicketStatus(ticket.id, newStatus, 'Mis à jour via Kanban Vue', priceSaisi)
-//     console.log(`✅ Ticket ${ticket.id} mis à jour avec le coût : ${priceSaisi} Ar`)
-    
-//     // Mettre à jour les listes et les compteurs de colonnes de l'interface Vue
-//     await rafraichirKanban()
-//   } catch (error) {
-//     console.error("Erreur lors de la sauvegarde :", error)
-//     alert("Impossible de mettre à jour le ticket dans SQLite")
-//   }
-// }
-/**
- * Appelée dès qu'un ticket est glissé/déplacé dans le Kanban
- */
 const handleTicketDropped = (ticket, newStatus) => {
   // On enregistre les informations du mouvement en attente
   pendingMove.value = {

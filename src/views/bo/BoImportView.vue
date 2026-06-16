@@ -239,24 +239,58 @@ function readFileAsText(file) {
 // 💡 CONCEPT : parsing CSV/TSV
 // On détecte automatiquement le séparateur
 // ──────────────────────────────────────────
+// ✅ Remplacez votre fonction parseCSV existante par celle-ci
 function parseCSV(text) {
   const lines = text.trim().split('\n').filter(l => l.trim())
   if (lines.length < 2) throw new Error('Fichier vide ou invalide')
 
-  // Détection auto du séparateur : tabulation ou virgule ou point-virgule
   const firstLine = lines[0]
-  const separator = firstLine.includes('\t') ? '\t'
-                  : firstLine.includes(';')  ? ';'
-                  : ','
 
-  console.log('📊 Séparateur détecté :', separator === '\t' ? 'tabulation' : separator)
+  // Détection séparateur
+  const separator = firstLine.includes('\t') ? '\t' : ','
 
-  const headers = firstLine.split(separator).map(h => h.trim().replace(/\r/g, ''))
+  // Parser les en-têtes
+  const headers = parseCsvLine(firstLine, separator)
+    .map(h => h.trim().replace(/\r/g, ''))
+
+  console.log('📋 En-têtes détectés:', headers)
 
   return lines.slice(1).map(line => {
-    const values = line.split(separator).map(v => v.trim().replace(/\r/g, ''))
-    return Object.fromEntries(headers.map((h, i) => [h, values[i] ?? '']))
+    const values = parseCsvLine(line, separator)
+    return Object.fromEntries(
+      headers.map((h, i) => [h, (values[i] ?? '').replace(/\r/g, '')])
+    )
   })
+}
+
+// ✅ Parser CSV qui respecte les guillemets — NE COUPE PAS à l'intérieur des guillemets
+function parseCsvLine(line, separator = ',') {
+  const result = []
+  let current  = ''
+  let inQuotes = false
+
+  for (let i = 0; i < line.length; i++) {
+    const char = line[i]
+    const next = line[i + 1]
+
+    if (char === '"' && inQuotes && next === '"') {
+      // "" à l'intérieur des guillemets → un seul "
+      current += '"'
+      i++ // sauter le prochain "
+    } else if (char === '"') {
+      // Ouvrir/fermer les guillemets
+      inQuotes = !inQuotes
+    } else if (char === separator && !inQuotes) {
+      // Séparateur hors guillemets → nouvelle colonne
+      result.push(current)
+      current = ''
+    } else {
+      current += char
+    }
+  }
+
+  result.push(current) // Dernière colonne
+  return result
 }
 
 // ──────────────────────────────────────────
