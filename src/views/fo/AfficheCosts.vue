@@ -158,18 +158,18 @@
               </tbody>
             </table>
 
-            <div class="ticket-cout-recap">
+            <!-- <div class="ticket-cout-recap">
               <span>Coût CSV : <strong>{{ fmt(ticket.cout_csv) }} Ar</strong></span>
               <span>Super-cost : <strong>{{ fmt(ticket.super_cost) }} Ar</strong></span>
               <span>Réouverture : <strong>{{ fmt(ticket.reopen_cost) }} Ar</strong></span>
-            </div>
+            </div> -->
           </div> 
-          <div class="detail-total">
+          <!-- <div class="detail-total">
             <span>Total <strong>{{ selectedRow.asset_name }}</strong> :</span>
             <strong class="total">{{ fmt(selectedRow.total) }} Ar</strong>
-          </div>    
-
-          <div class="detail-section">
+          </div>     -->
+<br><br>
+          <!-- <div class="detail-section">
             <h3>🖥️ Équipements ({{ selectedRow.equipements?.length ?? 0 }})</h3>
             <div class="eq-grid">
               <div
@@ -180,7 +180,7 @@
                 {{ eq }}
               </div>
             </div>
-          </div>
+          </div> -->
 
           <div class="detail-section">
             <h3>🎫 Tickets associés ({{ selectedRow.tickets?.length ?? 0 }})</h3>

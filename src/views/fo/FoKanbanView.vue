@@ -9,7 +9,7 @@
         </div>
         <button class="btn-new" @click="showAddForm = true">+ Ajouter 1 ticket</button>
       </div>
-
+      
         <div class="header-actions">
           <!-- ✅ Boutons langue FRS / MLG -->
           <div class="lang-switcher">
@@ -213,6 +213,14 @@
               
               <div style="display: flex; flex-direction: column; gap: 12px;">
                 <div style="display: flex; align-items: center; gap: 10px;">
+                  <label for="">mode : </label>
+                  <select name="" id="" v-model="mode_number">
+                    <option>choisir</option>
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                  </select>
                   <input  
                     type="number" 
                     placeholder="nb en pourcentage" 
@@ -459,6 +467,7 @@ const cancelStatusChange = () => {
 }
 
 const pourcentageReouverture = ref(10)
+const mode_number = ref()
 
 const confirmReouverture = async () => {
   const ticketId = pendingMove.value?.ticket.id
@@ -509,7 +518,7 @@ const handleReopenWithPercent = async () => {
 
   try {
     // On appelle notre fonction en passant le pourcentage et l'action 'reouverture'
-    await CostPourcentageReopen(ticketId, targetStatus, "Réouverture avec pourcentage", pourcentageReouverture.value, 'reouverture')
+    await CostPourcentageReopen(ticketId, targetStatus, "Réouverture avec pourcentage", pourcentageReouverture.value, 'reouverture',mode_number.value)
     
     // Fermer la modale et recharger le Kanban
     showReopenModal.value = false 

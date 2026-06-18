@@ -51,6 +51,30 @@
               />
             </div>
 
+            <div class="field">
+              <label>
+                mode
+                <span v-if="form.mouvement === 'open'" class="hint-label">
+                  (entre 1 a 4)
+                </span>
+              </label>
+                  <select name="" id="" v-model="form.mode_number">
+                    <option>choisir</option>
+                    <option value="1">1</option>
+                    <option value="2">2</option>
+                    <option value="3">3</option>
+                    <option value="4">4</option>
+                    <option value="4">0</option>
+                  </select>
+              <!-- <input
+                type="number"
+                v-model="form.valeur"
+                placeholder="ex: 100"
+                class="input"
+                :disabled="form.mouvement === 'cancel'"
+              /> -->
+            </div>
+
           </div>
 
           <!-- Erreur formulaire -->
@@ -121,6 +145,7 @@
               <th>Ticket</th>
               <th>Mouvement</th>
               <th>Valeur</th>
+              <th>mode</th>
               <th>Action</th>
             </tr>
           </thead>
@@ -139,6 +164,11 @@
                 <span v-if="item.mouvement === 'cancel'" class="na">—</span>
                 <span v-else-if="item.mouvement === 'open'">{{ item.valeur }} %</span>
                 <span v-else>{{ fmt(item.valeur) }} Ar</span>
+              </td>
+              <td>
+                <span v-if="item.mouvement === 'cancel'" class="na">—</span>
+                <span v-else-if="item.mouvement === 'open'">m : {{ item.mode_number }} </span>
+                <span v-else>{{ fmt(item.mode_number) }}</span>
               </td>
               <td>
                 <button class="btn-delete" @click="supprimerLigne(index)">🗑️</button>
@@ -168,6 +198,7 @@ const form = reactive({
   idTicket:  '',
   mouvement: '',
   valeur:    '',
+  mode_number: '',
 })
 const formError = ref(null)
 
@@ -191,11 +222,18 @@ function ajouterElement() {
     return
   }
 
+  if (!form.mode_number) {
+    formError.value = 'mode mode_number'
+    return
+  }
+
   // Ajouter dans le tableau
   tableauMouvements.value.push({
     idTicket:  parseInt(form.idTicket),
     mouvement: form.mouvement,
     valeur:    form.mouvement === 'cancel' ? null : parseFloat(form.valeur),
+    mode_number: form.mode_number,
+
   })
 
   // Réinitialiser le formulaire
@@ -206,6 +244,7 @@ function resetForm() {
   form.idTicket  = ''
   form.mouvement = ''
   form.valeur    = ''
+  form.mode_number    = ''
   formError.value = null
 }
 
@@ -295,10 +334,15 @@ async function importerCSV() {
       const valeur    = parts[2]
         ? parseFloat(parts[2].replace(/'/g, '').replace(/"/g, '').replace(',', '.'))
         : null
+      // const mode = parseInt(parts[3]).replace(/'/g, '').replace(/"/g, '').trim())
+      //     : 1                             // ← valeur par défaut si absent
+      const mode_number = parts[3]      // ← CORRECT : parts[3] = mode
+        ? parseInt(parts[3].replace(/'/g, '').replace(/"/g, '').trim())
+        : 1   
 
       if (!idTicket || !mouvement) continue
 
-      tableauMouvements.value.push({ idTicket, mouvement, valeur })
+      tableauMouvements.value.push({ idTicket, mouvement, valeur ,mode_number})
       count++
     }
 
@@ -355,7 +399,8 @@ async function sauvegarder() {
           'New',
           `[Import CSV] open ${mvt.valeur}%`,
           mvt.valeur ?? 0,
-          'reouverture'
+          'reouverture',
+          mvt.mode_number ?? 1
         )
         console.log(`✅ Ticket #${mvt.idTicket} → Réouvert (${mvt.valeur}%)`)
 
@@ -366,7 +411,8 @@ async function sauvegarder() {
           'New',
           `[Import CSV] cancel — annulation dernier coût`,
           0,
-          'annulation'
+          'annulation',
+          // mvt.mode_number ?? 0
         )
         console.log(`✅ Ticket #${mvt.idTicket} → Annulation`)
       }

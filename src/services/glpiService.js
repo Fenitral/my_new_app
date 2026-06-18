@@ -1,6 +1,42 @@
 const GLPI_URL  = '/api.php/v1/'
 const APP_TOKEN = 'qwBIfa5SvmD5evWlhQmiDpsrSyvAUj8LmuXgN7X2'
+// ──────────────────────────────────────────
+// 🔐 Initialiser une session GLPI (Authentification)
+// ──────────────────────────────────────────
+// export async function initSession(login, password) {
+//   // GLPI demande une authentification Basic (Auth au format Base64)
+//   const credential = btoa(`${login}:${password}`)
+//   const response = await fetch(`${GLPI_URL}initSession`, {
+//     method: 'GET',
+//     headers: {
+//       'Content-Type': 'application/json',
+//       'App-Token': APP_TOKEN,
+//       'Authorization': `Basic ${credential}`
+//     }
+//   })
+//   if (!response.ok) {
+//     throw new Error(`Échec d'initialisation de session GLPI : ${response.status}`)
+//   }
+//   const data = await response.json()
+//   // L'API GLPI renvoie un objet contenant le session_token
+//   return data.session_token 
+// }
 
+// ──────────────────────────────────────────
+export async function initSession(login, password) {
+  const credentials = btoa(`${login}:${password}`)
+  const response = await fetch(`${GLPI_URL}initSession`, {
+    method: 'GET',
+    headers: {
+      'Content-Type': 'application/json',
+      'Authorization': `Basic ${credentials}`,
+      'App-Token': APP_TOKEN,
+    },
+  })
+  if (!response.ok) throw new Error(`initSession échouée : ${response.status}`)
+  const data = await response.json()
+  return data.session_token
+}
 // ──────────────────────────────────────────
 // 💡 CONCEPT : fonction utilitaire interne
 // Elle renouvelle le token si besoin
@@ -34,21 +70,7 @@ async function fetchWithSession(url, options = {}) {
   return response
 }
 
-// ──────────────────────────────────────────
-export async function initSession(login, password) {
-  const credentials = btoa(`${login}:${password}`)
-  const response = await fetch(`${GLPI_URL}initSession`, {
-    method: 'GET',
-    headers: {
-      'Content-Type': 'application/json',
-      'Authorization': `Basic ${credentials}`,
-      'App-Token': APP_TOKEN,
-    },
-  })
-  if (!response.ok) throw new Error(`initSession échouée : ${response.status}`)
-  const data = await response.json()
-  return data.session_token
-}
+
 
 export async function getMyProfile() {
   const sessionToken = sessionStorage.getItem('glpi_token')
@@ -125,21 +147,30 @@ export async function deleteMonitor(id) {
 // Réinitialisation complète GLPI
 // Supprime tous les tickets + assets importés
 // ─────────────────────────────────────────────
-export async function resetGlpiData() {
+export async function resetGlpiData(onProgress) {
   const results = {
-    tickets:   { deleted: 0, errors: 0 },
+    tickets: { deleted: 0, errors: 0 },
     computers: { deleted: 0, errors: 0 },
-    monitors:  { deleted: 0, errors: 0 },
+    monitors: { deleted: 0, errors: 0 }
   }
 
   // 1. Récupérer et supprimer tous les tickets
   try {
-    const tickets = await callAPI('Ticket?range=0-9999')
+    if (onProgress) onProgress('tickets', 'running', 'Récupération des tickets...')
+    
+    // 💡 CORRECTION : Utilisation de fetchWithSession à la place de callAPI
+    const response = await fetchWithSession(`${GLPI_URL}Ticket?range=0-9999`)
+    if (!response.ok) throw new Error(`Erreur HTTP: ${response.status}`)
+    const tickets = await response.json()
+    
     const arr = Array.isArray(tickets) ? tickets : []
     console.log(`🗑️ ${arr.length} tickets à supprimer...`)
 
+    let current = 0
     for (const ticket of arr) {
+      current++
       try {
+        if (onProgress) onProgress('tickets', 'running', `Suppression ${current}/${arr.length}`)
         await deleteTicket(ticket.id)
         results.tickets.deleted++
       } catch (e) {
@@ -147,18 +178,29 @@ export async function resetGlpiData() {
         console.warn(`Ticket ${ticket.id} non supprimé:`, e.message)
       }
     }
+    if (onProgress) onProgress('tickets', 'done', `${results.tickets.deleted} supprimés`)
   } catch (e) {
+    if (onProgress) onProgress('tickets', 'error', e.message)
     console.error('Erreur récupération tickets:', e)
   }
 
   // 2. Récupérer et supprimer tous les computers
   try {
-    const computers = await callAPI('Computer?range=0-9999')
+    if (onProgress) onProgress('computers', 'running', 'Récupération des ordinateurs...')
+    
+    // 💡 CORRECTION : Utilisation de fetchWithSession
+    const response = await fetchWithSession(`${GLPI_URL}Computer?range=0-9999`)
+    if (!response.ok) throw new Error(`Erreur HTTP: ${response.status}`)
+    const computers = await response.json()
+    
     const arr = Array.isArray(computers) ? computers : []
     console.log(`🗑️ ${arr.length} computers à supprimer...`)
 
+    let current = 0
     for (const computer of arr) {
+      current++
       try {
+        if (onProgress) onProgress('computers', 'running', `Suppression ${current}/${arr.length}`)
         await deleteComputer(computer.id)
         results.computers.deleted++
       } catch (e) {
@@ -166,18 +208,29 @@ export async function resetGlpiData() {
         console.warn(`Computer ${computer.id} non supprimé:`, e.message)
       }
     }
+    if (onProgress) onProgress('computers', 'done', `${results.computers.deleted} supprimés`)
   } catch (e) {
+    if (onProgress) onProgress('computers', 'error', e.message)
     console.error('Erreur récupération computers:', e)
   }
 
   // 3. Récupérer et supprimer tous les monitors
   try {
-    const monitors = await callAPI('Monitor?range=0-9999')
+    if (onProgress) onProgress('monitors', 'running', 'Récupération des moniteurs...')
+    
+    // 💡 CORRECTION : Utilisation de fetchWithSession
+    const response = await fetchWithSession(`${GLPI_URL}Monitor?range=0-9999`)
+    if (!response.ok) throw new Error(`Erreur HTTP: ${response.status}`)
+    const monitors = await response.json()
+    
     const arr = Array.isArray(monitors) ? monitors : []
     console.log(`🗑️ ${arr.length} monitors à supprimer...`)
 
+    let current = 0
     for (const monitor of arr) {
+      current++
       try {
+        if (onProgress) onProgress('monitors', 'running', `Suppression ${current}/${arr.length}`)
         await deleteMonitor(monitor.id)
         results.monitors.deleted++
       } catch (e) {
@@ -185,13 +238,14 @@ export async function resetGlpiData() {
         console.warn(`Monitor ${monitor.id} non supprimé:`, e.message)
       }
     }
+    if (onProgress) onProgress('monitors', 'done', `${results.monitors.deleted} supprimés`)
   } catch (e) {
+    if (onProgress) onProgress('monitors', 'error', e.message)
     console.error('Erreur récupération monitors:', e)
   }
 
   return results
 }
-
 export async function createComputer(data) {
   const response = await fetchWithSession(`${GLPI_URL}Computer`, {
     method: 'POST',

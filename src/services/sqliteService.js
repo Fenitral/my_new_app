@@ -61,9 +61,10 @@ function createTables() {
       items       TEXT,
       custom_cost REAL DEFAULT NULL, -- 💡 NULL par défaut pour repérer les tickets jamais déplacés
       reopen_cost REAL DEFAULT 0,
-      last_added_cost  REAL DEFAULT 0
-    );
-  `)
+      last_added_cost  REAL DEFAULT 0,
+      mode_number      REAL DEFAULT 1
+      );
+      `)
 
   db.run(`
     CREATE TABLE IF NOT EXISTS ticket_costs (
@@ -93,6 +94,7 @@ function createTables() {
   try { db.run('ALTER TABLE tickets ADD COLUMN custom_cost REAL DEFAULT 0') } catch(e){}
   try {db.run('ALTER TABLE tickets ADD COLUMN reopen_cost REAL DEFAULT 0')} catch (e) {}
   try { db.run('ALTER TABLE tickets ADD COLUMN last_added_cost REAL DEFAULT 0') } catch(e){}
+  try { db.run('ALTER TABLE tickets ADD COLUMN mode_number REAL DEFAULT 1') } catch(e){}
   saveDb()
   console.log('✅ Toutes les tables (y compris ticket_history) ont été initialisées.')
 }
@@ -408,7 +410,7 @@ export async function updateTicketStatus(id, newStatus, comment = '', price = 0)
 }
 
 // calcul derriere : % * last_cost
-export async function CostPourcentageReopen(id, newStatus, comment = '', pourcentage = 0, actionType = 'reouverture') {
+export async function CostPourcentageReopen(id, newStatus, comment = '', pourcentage = 0, actionType = 'reouverture',mode_number) {
   const database = await getDb()
   const kanbanStatus = mapGlpiStatusToKanban(newStatus)
 
@@ -417,7 +419,7 @@ export async function CostPourcentageReopen(id, newStatus, comment = '', pourcen
   let customCostActuel = 0
   let reopenCostActuel = 0
   let derniereActionMontant = 0 // Représente le last_added_cost (le dernier super-cost saisi)
-
+  let mode = 1
   const currentTicketResult = database.exec('SELECT status, custom_cost, reopen_cost, last_added_cost FROM tickets WHERE id = ?', [id])
   if (currentTicketResult.length && currentTicketResult[0].values.length) {
     oldStatus = currentTicketResult[0].values[0][0] || 'Unknown'
@@ -445,10 +447,36 @@ export async function CostPourcentageReopen(id, newStatus, comment = '', pourcen
     commentaireAction = `[Annulation] Retrait du dernier coût de fermeture (${derniereActionMontant} Ar). Coût de réouverture préservé.`
   } 
   else {
+    let partReopenCalculee = 1;
     // 📈 RE-OUVERTURE AU %AGE :
     // On applique le % sur la DERNIÈRE FERMETURE (derniereActionMontant = 100), ce qui donne 10.
-    const partReopenCalculee = (derniereActionMontant * parseFloat(pourcentage)) / 100
-    
+    if(mode === 1){
+      partReopenCalculee = (derniereActionMontant * parseFloat(pourcentage)) / 100
+    }
+
+    else if(mode === 2){
+      let premier_cout = database.exec(
+         `SELECT last_added_cost FROM tickets WHERE and id = ? LIMIT 1 `, [id],
+      )
+      partReopenCalculee = ((premier_cout * parseFloat(pourcentage)) / 100)
+    }
+    else if(mode === 3){
+      let sum_cost = database.exec(
+         `SELECT SUM(last_added_cost) FROM tickets where id = ?`, [id],
+      )
+      let nb_super_cost = database.exec(
+         `SELECT SUM(last_added_cost) FROM tickets where id=? `, [id]
+      )
+      let cost_base = sum_cost / nb_super_cost;
+
+      partReopenCalculee = ((cost_base * parseFloat(pourcentage)) / 100)
+    }
+    else{
+      let cost_base = database.exec(
+        `SELECT SUM(last_added_cost) FROM tickets where id = ?`, [id],
+      )
+      partReopenCalculee = ((cost_base * parseFloat(pourcentage)) / 100)
+    }
     // On ADDITIONNE cette part au reopen_cost global existant (Ex: 0 + 10 = 10)
     const nouveauReopenCostTotal = reopenCostActuel + partReopenCalculee
     
@@ -929,6 +957,17 @@ export async function saveTicketMouvements(mouvements) {
 // Exemple : getCategoryDetails('PC') 
 //   → tous les tickets avec un PC, avec leurs mouvements
 // ─────────────────────────────────────────────
+// 💡 1. CRÉATION DE LA FONCTION MANQUANTE PARSEITEMS
+function parseItems(itemsRaw) {
+  if (!itemsRaw) return []
+  // Nettoie les crochets et les guillemets du CSV2
+  const cleanText = String(itemsRaw).replace(/[\[\]"']/g, '').trim()
+  if (!cleanText) return []
+  // Sépare par les virgules et nettoie les espaces
+  return cleanText.split(',').map(name => name.trim()).filter(name => name.length > 0)
+}
+
+// 💡 2. FONCTION PRINCIPALE CORRIGÉE
 export async function getCategoryDetails(typeEquipement) {
   const database = await getDb()
 
@@ -938,19 +977,23 @@ export async function getCategoryDetails(typeEquipement) {
   )
   if (!allTickets.length) return []
 
-  // Filtrer les tickets qui contiennent le type demandé (PC, MN...)
   const ticketsConcernes = []
   for (const row of allTickets[0].values) {
     const [id, ref_ticket, items, custom_cost, reopen_cost, last_added_cost] = row
 
-    // Parser les items
+    // Utilisation de la fonction qu'on vient de créer !
     const equipements = parseItems(items)
     const nbEquip     = equipements.length
 
-    // Vérifier si ce ticket contient le type demandé
-    const matchingEquip = equipements.filter(eq =>
-      eq.split('-')[0].toUpperCase() === typeEquipement.toUpperCase()
-    )
+    if (nbEquip === 0) continue
+
+    // Vérifier si ce ticket contient le type demandé (ex: "PC" ou "MN")
+    const matchingEquip = equipements.filter(eq => {
+      const parts = eq.split('-')
+      return parts[0] && parts[0].toUpperCase().trim() === typeEquipement.toUpperCase().trim()
+    })
+    
+    // Si aucun équipement de ce type n'est présent dans ce ticket, on passe au suivant
     if (matchingEquip.length === 0) continue
 
     // 2. Récupérer l'historique des mouvements pour ce ticket
@@ -967,14 +1010,12 @@ export async function getCategoryDetails(typeEquipement) {
       for (const h of history[0].values) {
         const [user_action, old_status, new_status, date_action, time_action, comment] = h
 
-        // Déterminer le type de mouvement depuis le commentaire
         let typeMvt   = 'inconnu'
         let valeur    = null
         let valeurStr = '—'
 
         if (comment?.includes('[Réouverture')) {
           typeMvt = 'open'
-          // Extraire le % depuis le commentaire
           const match = comment.match(/\[Réouverture\s+([\d,\.]+)%\]/)
           if (match) {
             valeur    = parseFloat(match[1])
@@ -985,7 +1026,6 @@ export async function getCategoryDetails(typeEquipement) {
           valeurStr = '—'
         } else if (new_status === 'Closed' || new_status === 'Solved') {
           typeMvt = 'close'
-          // Extraire le montant depuis le commentaire
           const match = comment?.match(/montant\s+([\d,\.]+)\s*Ar/i)
           if (match) {
             valeur    = parseFloat(match[1].replace(',', '.'))
@@ -1009,15 +1049,25 @@ export async function getCategoryDetails(typeEquipement) {
       }
     }
 
-    // 3. Récupérer les coûts CSV3 pour ce ticket
+    // 3. Récupérer les coûts CSV3 pour ce ticket avec la LOGIQUE HORAIRE EXACTE
     const costs = database.exec(
       `SELECT duration_second, time_cost, fixed_cost FROM ticket_costs WHERE num_ticket = ?`,
       [ref_ticket]
     )
+    
     let totalCsvCost = 0
     if (costs.length && costs[0].values.length) {
       for (const c of costs[0].values) {
-        totalCsvCost += (parseFloat(c[1]) || 0) + (parseFloat(c[2]) || 0)
+        const rawDuration = String(c[0] || '0').replace(/[\[\]"']/g, '').replace(',', '.').trim()
+        const rawTime     = String(c[1] || '0').replace(/[\[\]"']/g, '').replace(',', '.').trim()
+        const rawFixed    = String(c[2] || '0').replace(/[\[\]"']/g, '').replace(',', '.').trim()
+        
+        const sec   = parseFloat(rawDuration) || 0
+        const taux  = parseFloat(rawTime) || 0
+        const fixe  = parseFloat(rawFixed) || 0
+
+        // 🔥 Application de la formule exacte validée : (secondes / 3600 * taux) + coût fixe
+        totalCsvCost += ((sec / 3600.0) * taux) + fixe
       }
     }
 
@@ -1026,13 +1076,13 @@ export async function getCategoryDetails(typeEquipement) {
 
     ticketsConcernes.push({
       ref_ticket,
-      equipements_du_ticket: equipements,     // tous les équipements de ce ticket
-      equipements_categorie: matchingEquip,   // ceux qui appartiennent à notre catégorie
-      part_cout:             part,            // fraction des coûts pour notre catégorie
+      equipements_du_ticket: equipements,     
+      equipements_categorie: matchingEquip,   
+      part_cout:             part,            
       cout_csv:              totalCsvCost * part,
-      super_cost:            (parseFloat(custom_cost)      || 0) * part,
-      reopen_cost:           (parseFloat(reopen_cost)      || 0) * part,
-      last_added_cost:       (parseFloat(last_added_cost)  || 0),
+      super_cost:            (parseFloat(custom_cost)  || 0) * part,
+      reopen_cost:           (parseFloat(reopen_cost)  || 0) * part,
+      last_added_cost:       (parseFloat(last_added_cost) || 0),
       mouvements,
     })
   }
