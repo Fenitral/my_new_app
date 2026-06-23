@@ -17,11 +17,17 @@ export default defineConfig({
     },
   },
   server: {
-    proxy: {
-      '/api.php': {                    // ← nouvelle route proxy
-        target: 'http://localhost',
-        changeOrigin: true,
+      proxy: {
+        // API GLPI
+        '/glpi-11.0.7': {
+          target: 'http://localhost',
+          changeOrigin: true,
+        },
+        // ✅ API PHP reset — proxifier pour éviter CORS
+        '/S6/my_new_app/api': {
+          target: 'http://localhost',
+          changeOrigin: true,
+        }
       }
     }
-  }
 })

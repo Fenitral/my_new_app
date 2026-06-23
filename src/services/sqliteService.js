@@ -86,8 +86,21 @@ function createTables() {
       new_status   TEXT,
       date_action  TEXT,
       time_action  TEXT,
-      comment      TEXT
+      comment      TEXT,
+      type_mouvement    TEXT,    -- 'close', 'open', 'cancel'
+      montant           REAL DEFAULT 0,   -- supercost si close
+      pourcentage_value REAL DEFAULT 0,   -- % si open
+      mode_calcul       INTEGER DEFAULT 1 -- mode 1,2,3,4
     );
+  `)
+
+  db.run(`
+    CREATE TABLE IF NOT EXISTS ticket_fermetures (
+      id         INTEGER PRIMARY KEY AUTOINCREMENT,
+      id_ticket  INTEGER,    -- id interne SQLite du ticket
+      montant    REAL,       -- montant de la fermeture
+      created_at TEXT        -- date/heure
+    )
   `)
 
   // Sécurité si custom_cost n'existe pas sur une vieille session
@@ -95,8 +108,23 @@ function createTables() {
   try {db.run('ALTER TABLE tickets ADD COLUMN reopen_cost REAL DEFAULT 0')} catch (e) {}
   try { db.run('ALTER TABLE tickets ADD COLUMN last_added_cost REAL DEFAULT 0') } catch(e){}
   try { db.run('ALTER TABLE tickets ADD COLUMN mode_number REAL DEFAULT 1') } catch(e){}
+  // Migration si table déjà existante
+  try {
+    db.run('CREATE TABLE IF NOT EXISTS ticket_fermetures (id INTEGER PRIMARY KEY AUTOINCREMENT, id_ticket INTEGER, montant REAL, created_at TEXT)')
+  } catch(e) {}
   saveDb()
   console.log('✅ Toutes les tables (y compris ticket_history) ont été initialisées.')
+
+  // Migrations pour bases existantes
+  const migrations = [
+    'ALTER TABLE ticket_history ADD COLUMN type_mouvement TEXT DEFAULT NULL',
+    'ALTER TABLE ticket_history ADD COLUMN montant REAL DEFAULT 0',
+    'ALTER TABLE ticket_history ADD COLUMN pourcentage_value REAL DEFAULT 0',
+    'ALTER TABLE ticket_history ADD COLUMN mode_calcul INTEGER DEFAULT 1',
+  ]
+  for (const sql of migrations) {
+    try { db.run(sql) } catch(e) {}
+  }
 }
 
 // ─────────────────────────────────────────
@@ -369,136 +397,186 @@ export async function saveKanbanConfig(config) {
 // 2. MODIFICATION DE LA FONCTION DE MISE À JOUR (DRAG & DROP)
 // On ajoute le paramètre optionnel customCost
 export async function updateTicketStatus(id, newStatus, comment = '', price = 0) {
-  const database = await getDb()
+  const database     = await getDb()
   const kanbanStatus = mapGlpiStatusToKanban(newStatus)
-
-  let oldStatus = 'Unknown'
-  const currentTicketResult = database.exec('SELECT status FROM tickets WHERE id = ?', [id])
-  if (currentTicketResult.length && currentTicketResult[0].values.length) {
-    oldStatus = currentTicketResult[0].values[0][0] || 'Unknown'
-  }
-  
   const montantSaisi = parseFloat(price) || 0
 
+  let oldStatus = 'Unknown'
+  const cur = database.exec('SELECT status FROM tickets WHERE id = ?', [id])
+  if (cur.length && cur[0].values.length) {
+    oldStatus = cur[0].values[0][0] || 'Unknown'
+  }
+
   if (kanbanStatus === 'Closed') {
-    // 💡 Cumul sur le custom_cost et enregistrement du montant dans la mémoire tampon (last_added_cost)
     database.run(`
-      UPDATE tickets 
-      SET status = ?, 
-          custom_cost = COALESCE(custom_cost, 0) + ?, 
-          last_added_cost = ? 
+      UPDATE tickets
+      SET status = ?,
+          custom_cost     = COALESCE(custom_cost, 0) + ?,
+          last_added_cost = ?
       WHERE id = ?
     `, [kanbanStatus, montantSaisi, montantSaisi, id])
-  } else {
-    database.run('UPDATE tickets SET status = ? WHERE id = ?', [kanbanStatus, id])
-  }
-  
-    const maintenant = new Date()
-    const dateAction = maintenant.toLocaleDateString('fr-FR') // Format : "JJ/MM/AAAA"
-    const timeAction = maintenant.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
 
-    // const user_action = 'Utilisateur kanban' // Action par défaut pour le moment
-// let oldStatus = 'Unknown'
+    // Insérer dans ticket_fermetures
     database.run(`
-      INSERT INTO ticket_history
-        (num_ticket, user_action, old_status, new_status, date_action, time_action, comment)
-      VALUES (?, ?, ?, ?, ?, ?, ?)
-    `, [id, oldStatus, kanbanStatus, dateAction, timeAction, comment])
+      INSERT INTO ticket_fermetures (id_ticket, montant, created_at)
+      VALUES (?, ?, ?)
+    `, [id, montantSaisi, new Date().toISOString()])
+  } else {
+    database.run(
+      'UPDATE tickets SET status = ? WHERE id = ?',
+      [kanbanStatus, id]
+    )
+  }
 
-  console.log(`✅ Ticket ${id} → ${kanbanStatus} | Coût saisi: ${price} | Commentaire: ${comment}`)
+  const maintenant = new Date()
+  database.run(`
+    INSERT INTO ticket_history
+      (num_ticket, user_action, old_status, new_status,
+       date_action, time_action, comment,
+       type_mouvement, montant, pourcentage_value, mode_calcul)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, [
+    id,
+    'Utilisateur kanban',
+    oldStatus,
+    kanbanStatus,
+    maintenant.toLocaleDateString('fr-FR'),
+    maintenant.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+    comment,
+    'close',          // ✅ type explicite
+    montantSaisi,     // ✅ montant stocké directement
+    0,                // pas de % pour un close
+    0,                // pas de mode pour un close
+  ])
+
   saveDb()
 }
 
-// calcul derriere : % * last_cost
-export async function CostPourcentageReopen(id, newStatus, comment = '', pourcentage = 0, actionType = 'reouverture',mode_number) {
-  const database = await getDb()
+export async function CostPourcentageReopen(
+  id,
+  newStatus,
+  comment     = '',
+  pourcentage = 0,
+  actionType  = 'reouverture',
+  mode_number = 1
+) {
+  const database     = await getDb()
   const kanbanStatus = mapGlpiStatusToKanban(newStatus)
 
-  // 1. Récupérer les coûts cumulés actuels et la mémoire du dernier super_cost
-  let oldStatus = 'Unknown'
-  let customCostActuel = 0
-  let reopenCostActuel = 0
-  let derniereActionMontant = 0 // Représente le last_added_cost (le dernier super-cost saisi)
-  let mode = 1
-  const currentTicketResult = database.exec('SELECT status, custom_cost, reopen_cost, last_added_cost FROM tickets WHERE id = ?', [id])
-  if (currentTicketResult.length && currentTicketResult[0].values.length) {
-    oldStatus = currentTicketResult[0].values[0][0] || 'Unknown'
-    customCostActuel = parseFloat(currentTicketResult[0].values[0][1]) || 0
-    reopenCostActuel = parseFloat(currentTicketResult[0].values[0][2]) || 0
-    derniereActionMontant = parseFloat(currentTicketResult[0].values[0][3]) || 0
+  let oldStatus             = 'Unknown'
+  let customCostActuel      = 0
+  let reopenCostActuel      = 0
+  let derniereActionMontant = 0
+
+  const maintenant = new Date()
+
+  // 💡 CORRECTION : On déclare pct et mode ICI au niveau global de la fonction
+  const pct  = parseFloat(pourcentage) || 0
+  const mode = parseInt(mode_number)   || 1
+
+  const cur = database.exec(
+    'SELECT status, custom_cost, reopen_cost, last_added_cost FROM tickets WHERE id = ?',
+    [id]
+  )
+  if (cur.length && cur[0].values.length) {
+    oldStatus             = cur[0].values[0][0] || 'Unknown'
+    customCostActuel      = parseFloat(cur[0].values[0][1]) || 0
+    reopenCostActuel      = parseFloat(cur[0].values[0][2]) || 0
+    derniereActionMontant = parseFloat(cur[0].values[0][3]) || 0
   }
 
   let commentaireAction = comment
 
+  // ── Annulation ────────────────────────────────
   if (actionType === 'annulation') {
-    // ❌ ANNULATION : On annule UNIQUEMENT la dernière entrée du super-cost
-    // Exemple : 145 Ar - 45 Ar = 100 Ar
     const nouveauCustomCost = Math.max(0, customCostActuel - derniereActionMontant)
-    
-    // On met à jour le custom_cost diminué. Le reopen_cost reste INTACT (reopenCostActuel)
     database.run(`
-      UPDATE tickets 
-      SET status = ?, 
-          custom_cost = ?, 
-          last_added_cost = 0 
+      UPDATE tickets
+      SET status = ?, custom_cost = ?, last_added_cost = 0
       WHERE id = ?
     `, [kanbanStatus, nouveauCustomCost, id])
-    
-    commentaireAction = `[Annulation] Retrait du dernier coût de fermeture (${derniereActionMontant} Ar). Coût de réouverture préservé.`
-  } 
-  else {
-    let partReopenCalculee = 1;
-    // 📈 RE-OUVERTURE AU %AGE :
-    // On applique le % sur la DERNIÈRE FERMETURE (derniereActionMontant = 100), ce qui donne 10.
-    if(mode === 1){
-      partReopenCalculee = (derniereActionMontant * parseFloat(pourcentage)) / 100
+    commentaireAction = `[Annulation] Retrait de ${derniereActionMontant} Ar`
+
+  // ── Réouverture ───────────────────────────────
+  } else {
+
+    const histClose = database.exec(`
+      SELECT montant
+      FROM ticket_fermetures
+      WHERE id_ticket = ?
+      ORDER BY id ASC
+    `, [id])
+
+    const montantsFermeture = []
+    if (histClose.length && histClose[0].values.length) {
+      for (const row of histClose[0].values) {
+        const montant = parseFloat(row[0] ?? 0)
+        montantsFermeture.push(montant)
+      }
     }
 
-    else if(mode === 2){
-      let premier_cout = database.exec(
-         `SELECT last_added_cost FROM tickets WHERE and id = ? LIMIT 1 `, [id],
-      )
-      partReopenCalculee = ((premier_cout * parseFloat(pourcentage)) / 100)
-    }
-    else if(mode === 3){
-      let sum_cost = database.exec(
-         `SELECT SUM(last_added_cost) FROM tickets where id = ?`, [id],
-      )
-      let nb_super_cost = database.exec(
-         `SELECT SUM(last_added_cost) FROM tickets where id=? `, [id]
-      )
-      let cost_base = sum_cost / nb_super_cost;
+    console.log(`💰 Fermetures ticket #${id}:`, montantsFermeture)
 
-      partReopenCalculee = ((cost_base * parseFloat(pourcentage)) / 100)
+    let partReopenCalculee = 0
+    // 💡 Déclarations déplacées en haut !
+
+    if (mode === 1) {
+      partReopenCalculee = (derniereActionMontant * pct) / 100
+      console.log(`Mode 1 — dernier: ${derniereActionMontant} × ${pct}% = ${partReopenCalculee}`)
+
+    } else if (mode === 2) {
+      const premier = montantsFermeture.length > 0
+        ? montantsFermeture[0]
+        : derniereActionMontant
+      partReopenCalculee = (premier * pct) / 100
+      console.log(`Mode 2 — premier: ${premier} × ${pct}% = ${partReopenCalculee}`)
+
+    } else if (mode === 3) {
+      const somme   = montantsFermeture.reduce((a, b) => a + b, 0)
+      const nb      = montantsFermeture.length || 1
+      const moyenne = somme / nb
+      partReopenCalculee = (moyenne * pct) / 100
+      console.log(`Mode 3 — moyenne: (${somme}/${nb})=${moyenne} × ${pct}% = ${partReopenCalculee}`)
+
+    } else {
+      const somme = montantsFermeture.reduce((a, b) => a + b, 0)
+      partReopenCalculee = (somme * pct) / 100
+      console.log(`Mode 4 — somme: ${somme} × ${pct}% = ${partReopenCalculee}`)
     }
-    else{
-      let cost_base = database.exec(
-        `SELECT SUM(last_added_cost) FROM tickets where id = ?`, [id],
-      )
-      partReopenCalculee = ((cost_base * parseFloat(pourcentage)) / 100)
-    }
-    // On ADDITIONNE cette part au reopen_cost global existant (Ex: 0 + 10 = 10)
+
     const nouveauReopenCostTotal = reopenCostActuel + partReopenCalculee
-    
-    // On met à jour reopen_cost. Le custom_cost et le last_added_cost restent intacts !
+
     database.run(`
-      UPDATE tickets 
-      SET status = ?, 
-          reopen_cost = ? 
+      UPDATE tickets
+      SET status = ?, reopen_cost = ?
       WHERE id = ?
     `, [kanbanStatus, nouveauReopenCostTotal, id])
-    
-    commentaireAction = `[Réouverture ${pourcentage}%] Ajout de +${partReopenCalculee} Ar au coût de réouverture`
+
+    commentaireAction = `[Réouverture mode${mode} ${pct}%] +${partReopenCalculee.toFixed(3)} Ar`
   }
 
-  // Historisation dans ticket_history
-  const maintenant = new Date()
-  const dateAction = maintenant.toLocaleDateString('fr-FR')
-  const timeAction = maintenant.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })
+  // ── Historique ────────────────────────────────
+  // Maintenant, pct et mode sont parfaitement reconnus ici !
   database.run(`
-    INSERT INTO ticket_history (num_ticket, user_action, old_status, new_status, date_action, time_action, comment)
-    VALUES (?, 'Utilisateur kanban', ?, ?, ?, ?, ?)
-  `, [id, oldStatus, kanbanStatus, dateAction, timeAction, commentaireAction])
+    INSERT INTO ticket_history
+      (num_ticket, user_action, old_status, new_status,
+       date_action, time_action, comment,
+       type_mouvement, montant, pourcentage_value, mode_calcul)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, [
+    id,
+    'Utilisateur kanban',
+    oldStatus,
+    kanbanStatus,
+    maintenant.toLocaleDateString('fr-FR'),
+    maintenant.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+    commentaireAction,
+    actionType === 'annulation' ? 'cancel' : 'open',
+    actionType === 'annulation' ? derniereActionMontant : 0,
+    actionType === 'annulation' ? 0 : pct,   // ✅ Reconnue !
+    actionType === 'annulation' ? 0 : mode   // ✅ Reconnue !
+
+  ])
 
   saveDb()
 }
@@ -930,12 +1008,15 @@ export async function saveTicketMouvements(mouvements) {
     )
 
     // Mettre à jour le ticket selon le mouvement
-    if (mvt.mouvement === 'close') {
-      database.run(
-        `UPDATE tickets SET custom_cost = ?, status = 'Closed' WHERE ref_ticket = ?`,
-        [mvt.valeur ?? 0, mvt.idTicket]
-      )
-    } else if (mvt.mouvement === 'open') {
+  if (mvt.mouvement === 'close') {
+    await updateTicketStatus(
+      internalId,
+      'Closed',
+      `[Import CSV] close ${mvt.valeur} Ar`,
+      mvt.valeur ?? 0
+      // ✅ updateTicketStatus insère automatiquement dans ticket_fermetures
+    )
+  } else if (mvt.mouvement === 'open') {
       database.run(
         `UPDATE tickets SET reopen_cost = ?, status = 'New' WHERE ref_ticket = ?`,
         [mvt.valeur ?? 0, mvt.idTicket]
@@ -1089,3 +1170,391 @@ export async function getCategoryDetails(typeEquipement) {
 
   return ticketsConcernes
 }
+
+export async function getCanceledTickets() {
+  const database = await getDb()
+
+  const r = database.exec(`
+    SELECT id,num_ticket, type_mouvement,montant FROM ticket_history
+    WHERE type_mouvement = 'cancel'
+  `)
+  // const total = parseFloat(r[0]?.values[0][0]) || 0
+  // database.run('UPDATE tickets SET custom_cost = ? WHERE id = ?', [total, ticketId])
+  // console.log(`✅ custom_cost ticket recalculé = ${total}`)
+    return r[0].values.map(row =>{
+      const id = row[0]
+      const numT= row[1]
+      const tm= row[2]
+      const montant= row[3]
+
+      return{
+        ticket_id: id,
+        Num_Ticket: numT,
+        typeMvt: tm,
+        montant: montant
+      }
+    }) 
+}
+
+// export async function retablir(newStatus='closed',idTicket) {
+//   const database = await getDb()
+//   const now = new Date()
+//   const kanbanStatus = mapGlpiStatusToKanban(newStatus)
+
+//   const take_last_added_cost = database.exec(`
+//     SELECT id,custom_cost,last_added_cost FROM tickets
+//     WHERE id = ?
+//   `,[idTicket])
+
+
+//   const custom_cost = parseFloat(take_last_added_cost[0].values[0][1]) || 0
+//   const last_added_cost = parseFloat(take_last_added_cost[0].value[0][2]) || 0
+
+//   const nouveauCustomCost = (custom_cost + last_added_cost)
+//   database.run(`
+//       UPDATE tickets
+//       SET status = ?, custom_cost = ?, last_added_cost = ?
+//       WHERE id = ?
+//     `, [kanbanStatus, nouveauCustomCost,last_added_cost, idTicket])
+//     commentaireAction = `retablir une annulation (${derniereActionMontant}) Ar`
+
+//     database.run(`
+//       INSERT INTO ticket_history
+//         (num_ticket, user_action, old_status, new_status,
+//         date_action, time_action, comment,
+//         type_mouvement, montant, pourcentage_value, mode_calcul)
+//       VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+//     `, [
+//       idTicket,
+//       'Utilisateur',
+//       'New',
+//       kanbanStatus,
+//       maintenant.toLocaleDateString('fr-FR'),
+//       maintenant.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+//       commentaireAction,
+//       'retablir',
+//       last_added_cost,
+//       0,
+//       0,
+//     ])
+
+//     saveDb()
+//     return { success: true, nouveauCustomCost }
+// }
+
+export async function retablir(idTicket, newStatus = 'Closed') {
+  const database = await getDb()
+  const kanbanStatus = mapGlpiStatusToKanban(newStatus)
+  const maintenant = new Date()
+
+  console.log('🔄 Rétablir appelé pour le ticket #', idTicket)
+
+  // 1. Trouver la dernière annulation ('cancel') de ce ticket pour récupérer le vrai montant annulé
+  const histRes = database.exec(`
+    SELECT montant FROM ticket_history 
+    WHERE num_ticket = ? AND type_mouvement = 'cancel'
+    ORDER BY date_action DESC, time_action DESC LIMIT 1
+  `, [idTicket])
+
+  let montantARetablir = 0
+  if (histRes.length && histRes[0].values.length) {
+    montantARetablir = parseFloat(histRes[0].values[0][0]) || 0
+  }
+
+  // 2. Récupérer le custom_cost actuel du ticket
+  const res = database.exec(`SELECT status, custom_cost FROM tickets WHERE id = ?`, [idTicket])
+  if (!res.length || !res[0].values.length) {
+    console.warn(`⚠️ Ticket #${idTicket} non trouvé`)
+    return { success: false, message: `Ticket ${idTicket} non trouvé` }
+  }
+
+  const custom_cost_actuel = parseFloat(res[0].values[0][1]) || 0
+
+  // 3. Calculer le nouveau coût rétabli
+  const nouveauCustomCost = custom_cost_actuel + montantARetablir
+  console.log(`💰 Rétablissement de ${montantARetablir} Ar. Ancien coût: ${custom_cost_actuel} -> Nouveau: ${nouveauCustomCost}`)
+
+  // 4. Mettre à jour le ticket
+  database.run(`
+    UPDATE tickets
+    SET status = ?, custom_cost = ?, last_added_cost = ?
+    WHERE id = ?
+  `, [kanbanStatus, nouveauCustomCost, montantARetablir, idTicket])
+
+  // 5. Ajouter la ligne de rétablissement dans l'historique
+  const commentaireAction = `Rétablir une annulation de (${montantARetablir}) Ar`
+  database.run(`
+    INSERT INTO ticket_history
+      (num_ticket, user_action, old_status, new_status,
+      date_action, time_action, comment,
+      type_mouvement, montant, pourcentage_value, mode_calcul)
+    VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+  `, [
+    idTicket,
+    'Utilisateur',
+    'Cancel',
+    kanbanStatus,
+    maintenant.toLocaleDateString('fr-FR'),
+    maintenant.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }),
+    commentaireAction,
+    'retablir',
+    montantARetablir,
+    0,
+    0,
+  ])
+
+  // 6. 🔥 Relancer le recalcul global chronologique pour que ton tableau de bord soit parfait !
+  await recalculerTousLesCoutsRels()
+
+  saveDb()
+  return { success: true, nouveauCustomCost }
+}
+
+export async function getModificationsHistory() {
+  const database = await getDb()
+  
+  // 💡 Sélection des colonnes explicites de l'historique
+  const res = database.exec(`
+    SELECT 
+      h.rowid, 
+      h.num_ticket, 
+      h.user_action, 
+      h.new_status, 
+      h.date_action, 
+      h.comment, 
+      h.type_mouvement, 
+      h.pourcentage_value, 
+      h.mode_calcul,
+      h.montant
+    FROM ticket_history h
+    WHERE h.type_mouvement IN ('open', 'close') 
+       OR h.comment LIKE '%[Réouverture%' 
+       OR h.comment LIKE '%[Clôture%'
+    ORDER BY h.date_action DESC, h.time_action DESC
+  `)
+  
+  if (!res.length) return []
+  
+  return res[0].values.map(row => {
+    const historyId         = row[0]
+    const ticketId          = row[1]
+    const userAction        = row[2]
+    const dateAction        = row[4]
+    const comment           = row[5] || ''
+    const dbTypeMouvement   = row[6] ? row[6].toLowerCase().trim() : ''
+    const dbPourcentage     = parseFloat(row[7]) || 0
+    const dbMode            = row[8] || '1'
+    const dbMontant         = parseFloat(row[9]) || 0
+    
+    let modeReouverture = '—'
+    let valeurAffichee = 0
+    let typeMouvement = 'close'
+
+    // 1. Détection stricte de la Réouverture (via colonne ou via commentaire)
+    if (dbTypeMouvement === 'open' || comment.includes('[Réouverture') || comment.toLowerCase().includes('réouverture')) {
+      typeMouvement = 'open'
+      modeReouverture = dbMode !== '1' ? dbMode : (comment.match(/Mode\s*(\d)/i)?.[1] || '1')
+      
+      // On récupère le pourcentage directement stocké, sinon extraction de secours
+      if (dbPourcentage > 0) {
+        valeurAffichee = dbPourcentage
+      } else {
+        const matchDigits = comment.match(/\[Réouverture.*?\s+([\d,.]+)/i) || comment.match(/\[Réouverture\s+([\d,.]+)/i)
+        valeurAffichee = matchDigits ? parseFloat(matchDigits[1].replace(',', '.')) : 0
+      }
+      
+    } else {
+      // 2. C'est une Clôture
+      typeMouvement = 'close'
+      
+      // On récupère le montant direct, sinon extraction de secours
+      if (dbMontant > 0) {
+        valeurAffichee = dbMontant
+      } else {
+        const matchMontant = comment.match(/([\d\s,.]+)\s*Ar/i)
+        valeurAffichee = matchMontant ? parseFloat(matchMontant[1].replace(/\s/g, '').replace(',', '.')) : 0
+      }
+    }
+
+    return {
+      history_id: historyId,
+      ticket_id: ticketId,
+      ref_ticket: `Ticket #${ticketId}`,
+      typeMvt: typeMouvement,
+      user_action: userAction,
+      date_action: dateAction,
+      comment_original: comment,
+      mode: modeReouverture,
+      valeur: valeurAffichee
+    }
+  })
+}
+
+// 2. Sauvegarder la modification d'une ligne d'historique spécifique
+export async function updateHistoryLine(line) {
+  const database = await getDb()
+  
+  let nouveauCommentaire = line.comment_original
+  
+  if (line.typeMvt === 'open') {
+    // 1. On reconstruit le commentaire textuel propre
+    nouveauCommentaire = `[Réouverture Mode ${line.mode} : ${line.valeur}%] (Modifié manuellement)`
+    
+    // 2. MISE A JOUR DE L'HISTORIQUE : On écrase les colonnes spécifiques
+    database.run(`
+      UPDATE ticket_history 
+      SET comment = ?, pourcentage_value = ?, mode_calcul = ?
+      WHERE rowid = ?
+    `, [nouveauCommentaire, line.valeur, line.mode, line.history_id])
+    
+  } else if (line.typeMvt === 'close') {
+    // 1. On reconstruit le commentaire textuel pour la clôture
+    nouveauCommentaire = `[Clôture] montant modifié à ${line.valeur} Ar`
+    
+    // 2. MISE A JOUR DE L'HISTORIQUE : On écrase le montant de cette fermeture
+    database.run(`
+      UPDATE ticket_history 
+      SET comment = ?, montant = ?
+      WHERE rowid = ?
+    `, [nouveauCommentaire, line.valeur, line.history_id])
+  }
+
+  // ── 🔥 INTEGRATION DU RECALCUL CHRONOLOGIQUE DYNAMIQUE ──
+  // Cette fonction va lire le ticket_history mis à jour, refaire les maths dans l'ordre,
+  // et corriger d'un coup les colonnes custom_cost et reopen_cost de la table 'tickets' !
+  await recalculerTousLesCoutsRels()
+
+  // ── Sauvegarde et synchronisation finale du localStorage ──
+  const data = database.export()
+  localStorage.setItem('glpi_sqlite', JSON.stringify(Array.from(data)))
+  console.log(`✅ Ligne historique #${line.history_id} modifiée et recalcul global exécuté avec succès !`)
+}
+
+// ── Recalcule custom_cost depuis tout l'historique ──
+async function recalculerCustomCost(ticketId, database) {
+  const r = database.exec(`
+    SELECT SUM(montant) FROM ticket_history
+    WHERE num_ticket = ? AND type_mouvement = 'close'
+  `, [ticketId])
+  const total = parseFloat(r[0]?.values[0][0]) || 0
+  database.run('UPDATE tickets SET custom_cost = ? WHERE id = ?', [total, ticketId])
+  console.log(`✅ custom_cost ticket #${ticketId} recalculé = ${total}`)
+}
+
+// ── Recalcule reopen_cost depuis tout l'historique ──
+async function recalculerReopenCost(ticketId, database) {
+  // Récupérer toutes les réouvertures dans l'ordre
+  const rHistory = database.exec(`
+    SELECT pourcentage_value, mode_calcul
+    FROM ticket_history
+    WHERE num_ticket = ? AND type_mouvement = 'open'
+    ORDER BY id ASC
+  `, [ticketId])
+
+  // Récupérer les fermetures dans l'ordre
+  const rFermetures = database.exec(`
+    SELECT montant FROM ticket_fermetures
+    WHERE id_ticket = ? ORDER BY id ASC
+  `, [ticketId])
+
+  const fermetures = rFermetures[0]?.values.map(r => parseFloat(r[0]) || 0) ?? []
+  console.log('Fermetures pour recalcul:', fermetures)
+
+  let totalReopen = 0
+
+  if (rHistory.length && rHistory[0].values.length) {
+    for (const row of rHistory[0].values) {
+      const pct  = parseFloat(row[0]) || 0
+      const mode = parseInt(row[1])   || 1
+
+      let base = 0
+      if (mode === 1) {
+        base = fermetures[fermetures.length - 1] ?? 0  // dernier
+      } else if (mode === 2) {
+        base = fermetures[0] ?? 0                       // premier
+      } else if (mode === 3) {
+        const somme = fermetures.reduce((a, b) => a + b, 0)
+        base = somme / (fermetures.length || 1)         // moyenne
+      } else {
+        base = fermetures.reduce((a, b) => a + b, 0)   // somme
+      }
+
+      const part = (base * pct) / 100
+      totalReopen += part
+      console.log(`  Réouverture mode${mode} ${pct}% → base=${base} → +${part}`)
+    }
+  }
+
+  database.run('UPDATE tickets SET reopen_cost = ? WHERE id = ?', [totalReopen, ticketId])
+  console.log(`✅ reopen_cost ticket #${ticketId} recalculé = ${totalReopen}`)
+}
+
+export async function recalculerTousLesCoutsRels() {
+  const database = await getDb()
+  
+  const ticketsRes = database.exec("SELECT id FROM tickets")
+  if (!ticketsRes.length) return
+  
+  const tIds = ticketsRes[0].values.map(r => r[0])
+  const simulation = {}
+  
+  tIds.forEach(id => {
+    simulation[id] = {
+      fermetures: [],
+      totalReopen: 0
+    }
+  })
+
+  const histRes = database.exec(`
+    SELECT num_ticket, type_mouvement, montant, pourcentage_value, mode_calcul 
+    FROM ticket_history 
+    ORDER BY date_action ASC, time_action ASC
+  `)
+
+  if (histRes.length && histRes[0].values.length) {
+    for (const row of histRes[0].values) {
+      const tId   = row[0]
+      const type  = row[1]
+      const mnt   = parseFloat(row[2]) || 0
+      const pct   = parseFloat(row[3]) || 0
+      const mode  = parseInt(row[4]) || 1
+
+      if (!simulation[tId]) continue
+
+      if (type === 'close') {
+        simulation[tId].fermetures.push(mnt)
+      } 
+      else if (type === 'open' && pct > 0) {
+        let partCalculee = 0
+        const liste = simulation[tId].fermetures
+        const dernierMnt = liste.length > 0 ? liste[liste.length - 1] : 0 // Fixed typo
+
+        if (mode === 1) {
+          partCalculee = (dernierMnt * pct) / 100
+        } else if (mode === 2) {
+          partCalculee = ((liste[0] || 0) * pct) / 100
+        } else if (mode === 3) {
+          const somme = liste.reduce((a, b) => a + b, 0)
+          partCalculee = ((somme / (liste.length || 1)) * pct) / 100
+        } else if (mode === 4) {
+          const somme = liste.reduce((a, b) => a + b, 0)
+          partCalculee = (somme * pct) / 100
+        }
+        
+        simulation[tId].totalReopen += partCalculee
+      }
+    }
+  }
+
+  tIds.forEach(id => {
+    const totalFermetures = simulation[id].fermetures.reduce((a, b) => a + b, 0)
+    const totalReopen = simulation[id].totalReopen
+
+    database.run(`
+      UPDATE tickets 
+      SET custom_cost = ?, reopen_cost = ? 
+      WHERE id = ?
+    `, [totalFermetures, totalReopen, id])
+  })
+}
+

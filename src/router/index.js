@@ -19,6 +19,8 @@ import FoKanbanView    from '@/views/fo/FoKanbanView.vue'
 // import FoKanbanView    from '@/views/fo/AfficheCosts.vue'
 import AfficheCosts from '@/views/fo/AfficheCosts.vue'
 import NewImportPage from '@/views/fo/NewImportPage.vue'
+import pageModifCost from '@/views/fo/pageModifCost.vue'
+import pageLearnModifCost from '@/views/fo/pageLearnModifCost.vue'
 
 const router = createRouter({
   history: createWebHistory(import.meta.env.BASE_URL),
@@ -36,6 +38,8 @@ const router = createRouter({
     { path: '/bo/settings',   name: 'bo-settings',   component: BoSettingsView },
     { path: '/fo/AfficheCosts',   name: 'fo-aff',   component: AfficheCosts },
     { path: '/fo/NewImportPage',   name: 'fo-newImp',   component: NewImportPage },
+    { path: '/fo/pageModifCost',   name: 'fo-modifCost',   component: pageModifCost },
+    { path: '/fo/pageLearnModifCost',   name: 'fo-learnModifCost',   component: pageLearnModifCost },
 
     // ── BACK-OFFICE ───────────────────────────
     { path: '/bo',           name: 'bo-login',     component: BoLoginView     },

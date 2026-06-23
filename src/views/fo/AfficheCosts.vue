@@ -276,8 +276,8 @@ const totalGeneralGlobal = computed(() => {
 const formatDevise = (valeur) => {
   if (!valeur) return '0'
   return new Intl.NumberFormat('fr-FR', { 
-    minimumFractionDigits: 2, 
-    maximumFractionDigits: 2 
+    minimumFractionDigits: 3, 
+    maximumFractionDigits: 3 
   }).format(valeur)
 }
 
@@ -300,8 +300,8 @@ async function loadData() {
 function fmt(val) {
   if (!val || val === 0) return '0'
   return new Intl.NumberFormat('fr-FR', {
-    minimumFractionDigits: 2,
-    maximumFractionDigits: 2
+    minimumFractionDigits: 3,
+    maximumFractionDigits: 3
   }).format(val)
 }
 

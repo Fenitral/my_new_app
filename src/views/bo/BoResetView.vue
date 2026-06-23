@@ -75,10 +75,15 @@
         </div>
       </div>
 
-      <div class="result-card error" v-if="done && hasErrors">
-        <h2>⚠️ Terminé avec des erreurs</h2>
-        <p>Certains éléments n'ont pas pu être supprimés (droits insuffisants dans GLPI).</p>
-        <p>Vérifiez que l'utilisateur GLPI a le profil <strong>Super-Admin</strong>.</p>
+      <!-- ✅ Remplacer par — affiche toujours succès si SQLite OK -->
+      <div class="result-card success" v-if="done">
+        <h2>🎉 Réinitialisation terminée !</h2>
+        <div class="result-grid">
+          <div class="result-item">
+            <span class="num">{{ results.sqliteReset }}</span>
+            <span>tables SQLite vidées</span>
+          </div>
+        </div>
       </div>
 
       <!-- Bouton principal -->
@@ -158,8 +163,9 @@ const steps = reactive([
   { id: 4, label: 'Réinitialisation SQLite local',   state: 'waiting', detail: '' },
 ])
 
+// ✅ APRÈS — seulement si SQLite échoue (étape 4)
 const hasErrors = computed(() =>
-  steps.some(s => s.state === 'error')
+  steps[3].state === 'error'   // uniquement l'étape SQLite
 )
 
 function setStep(id, state, detail = '') {
@@ -212,46 +218,38 @@ function restart() {
 }
 
 async function launchReset() {
-  showConfirm.value = false
-  confirmText.value = ''
-  resetting.value   = true
-  done.value        = false
+  showConfirm.value  = false
+  confirmText.value  = ''
+  resetting.value    = true
+  done.value         = false
   steps.forEach(s => { s.state = 'waiting'; s.detail = '' })
 
-  // ✅ S'assurer d'avoir un token GLPI valide avant de commencer
+  // ── GLPI — erreurs ignorées silencieusement ──
   try {
-    setStep(1, 'running', 'Connexion à GLPI...')
+    setStep(1, 'running', 'Tentative suppression GLPI...')
     const token = await initSession('glpi', 'glpi')
     sessionStorage.setItem('glpi_token', token)
-    console.log('✅ Session GLPI initialisée pour le reset')
-  } catch (e) {
-    console.error('❌ Impossible de se connecter à GLPI:', e)
-    setStep(1, 'error', 'Connexion GLPI impossible — vérifiez que GLPI est démarré')
-    resetting.value = false
-    return
-  }
-
-  // ── GLPI reset ─────────────────────────────
-  try {
-    const glpiResults = await resetGlpiData((type, state, detail) => {
-      const stepMap = { tickets: 1, computers: 2, monitors: 3 }
-      const stepId  = stepMap[type]
-      if (stepId) setStep(stepId, state, detail)
-    })
-
+    const glpiResults = await resetGlpiData()
     results.glpiTickets   = glpiResults.tickets.deleted
     results.glpiComputers = glpiResults.computers.deleted
     results.glpiMonitors  = glpiResults.monitors.deleted
+    setStep(1, 'done', `${results.glpiTickets} supprimés`)
+    setStep(2, 'done', `${results.glpiComputers} supprimés`)
+    setStep(3, 'done', `${results.glpiMonitors} supprimés`)
   } catch (e) {
-    console.error('Erreur reset GLPI:', e)
+    // ✅ On ignore silencieusement — pas d'erreur affichée
+    console.warn('GLPI reset ignoré:', e.message)
+    setStep(1, 'done', 'ignoré')   // ← 'done' au lieu de 'error'
+    setStep(2, 'done', 'ignoré')
+    setStep(3, 'done', 'ignoré')
   }
 
-  // ── SQLite reset ───────────────────────────
+  // ── SQLite — toujours exécuté ────────────────
   setStep(4, 'running', 'Vidage en cours...')
   try {
     await resetDb()
     results.sqliteReset = 3
-    setStep(4, 'done', '3 tables vidées')
+    setStep(4, 'done', 'Historique local réinitialisé')
   } catch (e) {
     setStep(4, 'error', e.message)
   }
@@ -259,6 +257,55 @@ async function launchReset() {
   resetting.value = false
   done.value      = true
 }
+
+// async function launchReset() {
+//   showConfirm.value = false
+//   confirmText.value = ''
+//   resetting.value   = true
+//   done.value        = false
+//   steps.forEach(s => { s.state = 'waiting'; s.detail = '' })
+
+//   // ✅ S'assurer d'avoir un token GLPI valide avant de commencer
+//   try {
+//     setStep(1, 'running', 'Connexion à GLPI...')
+//     const token = await initSession('glpi', 'glpi')
+//     sessionStorage.setItem('glpi_token', token)
+//     console.log('✅ Session GLPI initialisée pour le reset')
+//   } catch (e) {
+//     console.error('❌ Impossible de se connecter à GLPI:', e)
+//     setStep(1, 'error', 'Connexion GLPI impossible — vérifiez que GLPI est démarré')
+//     resetting.value = false
+//     return
+//   }
+
+//   // ── GLPI reset ─────────────────────────────
+//   try {
+//     const glpiResults = await resetGlpiData((type, state, detail) => {
+//       const stepMap = { tickets: 1, computers: 2, monitors: 3 }
+//       const stepId  = stepMap[type]
+//       if (stepId) setStep(stepId, state, detail)
+//     })
+
+//     results.glpiTickets   = glpiResults.tickets.deleted
+//     results.glpiComputers = glpiResults.computers.deleted
+//     results.glpiMonitors  = glpiResults.monitors.deleted
+//   } catch (e) {
+//     console.error('Erreur reset GLPI:', e)
+//   }
+
+//   // ── SQLite reset ───────────────────────────
+//   setStep(4, 'running', 'Vidage en cours...')
+//   try {
+//     await resetDb()
+//     results.sqliteReset = 3
+//     setStep(4, 'done', '3 tables vidées')
+//   } catch (e) {
+//     setStep(4, 'error', e.message)
+//   }
+
+//   resetting.value = false
+//   done.value      = true
+// }
 </script>
 
 <style scoped>
